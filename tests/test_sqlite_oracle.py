@@ -281,5 +281,31 @@ class TestSqliteScorecardOracle(unittest.TestCase):
         self.assertEqual(run_db(ddl_nn, q_exists), [(2,)])
 
 
+    def test_avg_vs_sum_div_count_star_with_nulls(self) -> None:
+        q_avg = "SELECT AVG(x) FROM t"
+        q_sum_div = "SELECT SUM(x) * 1.0 / COUNT(*) FROM t"
+
+        # Nullable column: AVG(x) divides by non-NULL count, COUNT(*) includes NULLs
+        ddl_null = [
+            "CREATE TABLE t (x INT);",
+            "INSERT INTO t VALUES (4), (NULL);",
+        ]
+        self.assertEqual(run_db(ddl_null, q_avg), [(4.0,)])
+        self.assertEqual(run_db(ddl_null, q_sum_div), [(2.0,)])
+
+        # NOT NULL column: AVG(x) and SUM(x) * 1.0 / COUNT(*) agree
+        ddl_nn = [
+            "CREATE TABLE t (x INT NOT NULL);",
+            "INSERT INTO t VALUES (4), (6), (8);",
+        ]
+        self.assertEqual(run_db(ddl_nn, q_avg), [(6.0,)])
+        self.assertEqual(run_db(ddl_nn, q_sum_div), [(6.0,)])
+
+        # Empty table: both return NULL (COUNT(*) = 0 divides NULL by 0 -> NULL in SQLite)
+        ddl_empty = ["CREATE TABLE t (x INT NOT NULL);"]
+        self.assertEqual(run_db(ddl_empty, q_avg), [(None,)])
+        self.assertEqual(run_db(ddl_empty, q_sum_div), [(None,)])
+
+
 if __name__ == "__main__":
     unittest.main()
