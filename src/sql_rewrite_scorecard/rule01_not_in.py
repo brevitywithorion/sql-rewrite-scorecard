@@ -18,6 +18,7 @@ from sql_rewrite_scorecard.nullability import (
     resolve_column_ref,
     unverified_projection,
 )
+from sql_rewrite_scorecard.subquery_sites import NON_NULL_SUBQUERY_EXPR
 from sql_rewrite_scorecard.tokens import tokenize_sql
 
 
@@ -252,6 +253,47 @@ def allow_not_in_to_not_exists(
     )
 
 
+def _allow_non_null_subquery(
+    conn: sqlite3.Connection,
+    outer_table: str,
+    outer_col: str,
+    outer_label: str,
+    outer_scope: JoinNode,
+    outer_alias: str | None,
+    *,
+    outer_guarded: bool,
+) -> GateDecision:
+    flag = notnull_flag(conn, outer_table, outer_col)
+    if flag is None:
+        return GateDecision(False, f"Blocked: missing column {outer_table}.{outer_col}.")
+    if flag != 1 and not outer_guarded:
+        return GateDecision(
+            False,
+            f"Blocked: {outer_table}.{outer_col} is nullable; "
+            "NOT IN to NOT EXISTS is unsound under SQL three-valued logic.",
+        )
+    alias_lc = outer_alias.lower() if outer_alias is not None else None
+    null_ext = any(matches_source(ref, outer_table.lower(), alias_lc) for ref in outer_scope.null_extended)
+    if null_ext and not outer_guarded:
+        return GateDecision(
+            False,
+            f"Blocked: {outer_label} can be null-extended by an outer join; "
+            "NOT IN to NOT EXISTS is unsound under SQL three-valued logic.",
+        )
+    coll = column_collation(conn, outer_table, outer_col)
+    if coll is None:
+        return GateDecision(False, "Blocked: could not determine column collation for comparison safety check.")
+    if coll != "BINARY":
+        return GateDecision(
+            False,
+            f"Blocked: collation mismatch ({outer_table}.{outer_col} is {coll}, subquery is BINARY); "
+            "NOT IN and NOT EXISTS apply different collation precedence.",
+        )
+    if outer_guarded:
+        return GateDecision(True, "Allowed: subquery projection is never NULL; IS NOT NULL guard matches NOT EXISTS.")
+    return GateDecision(True, "Allowed: outer column is NOT NULL and subquery projection is never NULL.")
+
+
 def evaluate_not_in_site(
     conn: sqlite3.Connection,
     stmt_sql: str,
@@ -293,6 +335,15 @@ def evaluate_not_in_site(
     last_decision: GateDecision | None = None
     resolved_inner_labels: list[str] = []
     for inner_node, inner_ref in site.inner_branches:
+        if inner_ref == NON_NULL_SUBQUERY_EXPR:
+            resolved_inner_labels.append("<non-null>")
+            decision = _allow_non_null_subquery(
+                conn, outer_table, outer_col, outer_label, outer_scope, outer_alias, outer_guarded=site.lhs_guarded,
+            )
+            if not decision.allowed:
+                return outer_label, "<non-null>", decision
+            last_decision = decision
+            continue
         if inner_ref is None:
             return (
                 outer_label,

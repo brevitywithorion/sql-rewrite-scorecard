@@ -265,6 +265,37 @@ def has_total_row(tokens: list[Token]) -> bool:
     )
 
 
+NON_NULL_SUBQUERY_EXPR: ColumnRef = (None, "<non-null>")
+
+
+def _is_non_null_constant(tokens: list[Token]) -> bool:
+    u = unwrap_parens(tokens)
+    if len(u) == 1:
+        kind, val = u[0]
+        return kind in ("NUM", "STR") or (kind == "WORD" and val.upper() in ("TRUE", "FALSE"))
+    return len(u) == 2 and u[0] in (("OTHER", "+"), ("OTHER", "-")) and u[1][0] == "NUM"
+
+
+def _is_non_null_projection(tokens: list[Token]) -> bool:
+    u = unwrap_parens(tokens)
+    if _is_non_null_constant(u):
+        return True
+    if len(u) == 4 and is_word(u, 0, "COUNT") and u[1:] == [("PUNCT", "("), ("OTHER", "*"), ("PUNCT", ")")]:
+        return True
+    if len(u) >= 4 and is_word(u, 0, "COALESCE") and is_punct(u, 1, "(") and find_matching_paren(u, 1) == len(u) - 1:
+        inner, depth, start, last = u[2:-1], 0, 0, []
+        for idx, tok in enumerate(inner):
+            if tok == ("PUNCT", "("):
+                depth += 1
+            elif tok == ("PUNCT", ")"):
+                depth = max(0, depth - 1)
+            elif depth == 0 and tok == ("PUNCT", ","):
+                start = idx + 1
+        last = inner[start:]
+        return bool(last) and _is_non_null_constant(last)
+    return False
+
+
 def extract_select_target(branch: list[Token]) -> ColumnRef | None:
     unwrapped = unwrap_parens(branch)
     if not is_word(unwrapped, 0, "SELECT"):
@@ -299,6 +330,8 @@ def extract_select_target(branch: list[Token]) -> ColumnRef | None:
         and (proj[-2][0] in ("WORD", "IDENT", "STR", "NUM") or is_punct(proj, len(proj) - 2, ")"))
     ):
         proj = proj[:-1]
+    if _is_non_null_projection(proj):
+        return NON_NULL_SUBQUERY_EXPR
     return parse_bare_column_ref(proj)
 
 
