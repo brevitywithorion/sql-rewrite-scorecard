@@ -170,6 +170,13 @@ def _ref_key(ref: ColumnRef) -> tuple[str | None, str]:
 def _match_not_in(
     tokens: list[Token], idx: int
 ) -> tuple[ColumnRef | None, int, int, int, bool] | None:
+    if (
+        tokens[idx] in (("OP", "<>"), ("OP", "!="))
+        and is_word(tokens, idx + 1, "ALL")
+        and is_punct(tokens, idx + 2, "(")
+    ):
+        close = find_matching_paren(tokens, idx + 2)
+        return extract_lhs_column_ref(tokens, idx), idx + 2, close, close + 1, False
     if not is_word(tokens, idx, "NOT"):
         return None
     if is_word(tokens, idx + 1, "IN") and is_punct(tokens, idx + 2, "("):
@@ -402,7 +409,7 @@ def format_ref(ref: ColumnRef | None) -> str:
 
 
 def has_not_in_tokens(tokens: list[Token]) -> bool:
-    if not any(is_word(tokens, idx, "IN") and is_punct(tokens, idx + 1, "(") for idx in range(len(tokens))):
+    if not any(is_word(tokens, idx, "IN", "ALL") and is_punct(tokens, idx + 1, "(") for idx in range(len(tokens))):
         return False
     try:
         return any(match_not_in(tokens, idx) is not None for idx in range(len(tokens)))
